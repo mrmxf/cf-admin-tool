@@ -26,6 +26,22 @@
  * SECOND FACTOR GATE in auth.js. Off: the emailed code alone signs you in, and
  * /login/resend does not exist.
  *
+ * ── MEMBERS (optional) ───────────────────────────────────────────────────────────
+ * config.members = { usersVar: "MEMBER_USERS", landing: (member) => "/path" }
+ * lets a second list sign in through the same <root>/login: env[usersVar] is
+ * [{"email", "name"}] (auth.js parseUsers). The admins are tried first, so an
+ * address on both lists is an admin. A member:
+ *   - signs in on the emailed code alone (never the second factor),
+ *   - gets the MEMBER cookie, never the admin one, and lands on landing(member),
+ *     a path on this origin - the consumer's own pages, outside the admin root;
+ *   - is never let into the admin area: every page under the root wants an
+ *     ADMIN session.
+ * The consumer's pages learn who is signed in from app.whoami(request, env):
+ * {role: "admin", email} | {role: "member", email, name} | null. Call it from
+ * the admin Worker (e.g. an RPC entrypoint a site Worker binds to), never via a
+ * public route: there is no HTTP endpoint for it.
+ *
+ *
  * ── A PLUGIN ─────────────────────────────────────────────────────────────────────
  *   { id: "forms",                       [a-z0-9-], unique
  *     path: "/forms", label: "Forms",    mount point (one segment) and nav link
@@ -68,7 +84,7 @@
  */
 
 import {
-  parseUsers, sessionLimits, startLogin, challengeStage, verifyCode, resendNtfyCode, getSession, endSession,
+  parseUsers, mergeUsers, sessionLimits, startLogin, challengeStage, verifyCode, resendNtfyCode, getSession, endSession,
   CODE_TTL_S, NTFY_TTL_S,
 } from "./auth.js";
 import { sendEmailCode, sendNtfyCode } from "./deliver.js";
@@ -82,7 +98,15 @@ import { attemptOf, listAttempts, loginSummary, logStep, pruneLog, whoFor } from
 
 const CHALLENGE_COOKIE = "__Host-admin-ch";
 const SESSION_COOKIE = "__Host-admin-s";
-const ADMIN_COOKIES = new Set([CHALLENGE_COOKIE, SESSION_COOKIE]);
+const MEMBER_COOKIE = "__Host-member-s";
+const ADMIN_COOKIES = new Set([CHALLENGE_COOKIE, SESSION_COOKIE, MEMBER_COOKIE]);
+const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+/** A member's landing path: on this origin, never `//host` or `/\host`, or "/" instead. */
+export function safeLanding(path) {
+  const p = String(path ?? "");
+  return /^\/(?![\/\\])[^\s\\]*$/.test(p) ? p : "/";
+}
 
 
 // Always set, whatever a plugin says: admin data is never cached, sniffed or framed.
@@ -120,6 +144,11 @@ function checkConfig(config) {
   const order = config.dashboard?.order;
   if (order !== undefined && (!Array.isArray(order) || order.some((id) => typeof id !== "string"))) {
     throw new Error("createAdmin: dashboard.order must be an array of tile ids");
+  }
+  const m = config.members;
+  if (m !== undefined) {
+    if (!m || typeof m.landing !== "function") throw new Error("createAdmin: members.landing must be a function (member) => path");
+    if (m.usersVar !== undefined && !ENV_NAME.test(m.usersVar)) throw new Error(`createAdmin: members.usersVar must match ${ENV_NAME}`);
   }
   if (config.forms || config.workflows || config.views) {
     throw new Error("createAdmin: forms, workflows and views moved into a plugin - " +
@@ -241,8 +270,41 @@ export function createAdmin(config) {
   const codeInSubject = config.codeInSubject === true;
   const liveHost = new URL(config.site.url).host;
   const tileOrder = config.dashboard?.order ?? [];
+  const members = config.members ? { usersVar: config.members.usersVar ?? "MEMBER_USERS", landing: config.members.landing } : null;
+
+  /** The admins, the members, and everyone who may sign in (admins first). Malformed = empty, logged. */
+  const lists = (env) => {
+    const { users: admins, error } = parseUsers(env.ADMIN_USERS);
+    if (error) console.log(`[admin] ${error} - no admin can sign in`);
+    let memberUsers = new Map();
+    if (members) {
+      const parsed = parseUsers(env[members.usersVar], { role: "member", name: members.usersVar });
+      if (parsed.error) console.log(`[admin] ${parsed.error} - no member can sign in`);
+      memberUsers = parsed.users;
+    }
+    return { admins, members: memberUsers, everyone: mergeUsers(admins, memberUsers) };
+  };
+  const landingFor = (member) => {
+    try { return safeLanding(members.landing({ email: member.email, name: member.name })); } catch { return "/"; }
+  };
 
   return {
+    /**
+     * Who this request is signed in as: {role: "admin", email}, {role: "member",
+     * email, name} or null. For the consumer's own Worker code - see MEMBERS.
+     */
+    async whoami(request, env) {
+      const db = env.ADMIN_DB;
+      if (!db) return null;
+      const jar = readCookies(request);
+      const limits = sessionLimits(env);
+      const l = lists(env);
+      const admin = await getSession({ db, users: l.admins, limits, token: jar[SESSION_COOKIE] });
+      if (admin) return admin;
+      if (!members) return null;
+      return getSession({ db, users: l.members, role: "member", limits, token: jar[MEMBER_COOKIE] });
+    },
+
     async fetch(request, env, ctx) {
       const url = new URL(request.url);
       const root = env.ADMIN_ROOT ? normaliseRoot(env.ADMIN_ROOT) : configRoot;
@@ -277,9 +339,12 @@ export function createAdmin(config) {
       if (!db) {
         return page("Not configured", templates.message(c, { heading: "Not configured", text: "The admin database is not bound." }), { status: 503 });
       }
-      const { users, error: usersError } = parseUsers(env.ADMIN_USERS);
-      if (usersError) console.log(`[admin] ${usersError} - nobody can sign in`);
+      // `users` = the admins: every page below the sign-in wants one. `everyone`
+      // (admins first, then members) is who the sign-in itself accepts.
+      const { admins: users, members: memberUsers, everyone } = lists(env);
       const limits = sessionLimits(env);
+      const memberSession = () => members
+        ? getSession({ db, users: memberUsers, role: "member", limits, token: jar[MEMBER_COOKIE] }) : null;
       const jar = readCookies(request);
       const clearChallenge = cookie(CHALLENGE_COOKIE, "", 0);
       // The sign-in log (modules/logins.js): never throws, never changes a response.
@@ -290,6 +355,8 @@ export function createAdmin(config) {
         const siteKey = env.TURNSTILE_SITE_KEY || "";
         if (GET) {
           if (await getSession({ db, users, limits, token: jar[SESSION_COOKIE] })) return redirect(root);
+          const member = await memberSession();
+          if (member) return redirect(landingFor(member));
           const error = url.searchParams.has("restart")
             ? "That sign-in expired or had too many wrong codes. Please start again." : "";
           return page("Sign in", templates.loginEmail(c, { error, siteKey }), { turnstile: true });
@@ -299,17 +366,17 @@ export function createAdmin(config) {
         const ts = await verifyTurnstile(form.get("cf-turnstile-response"), env.TURNSTILE_SECRET_KEY, url.hostname);
         if (!ts.ok) {
           console.log(`[admin] login refused: turnstile ${ts.reason}`);
-          await log("", whoFor(users, email), "turnstile-refused", ts.reason);
+          await log("", whoFor(everyone, email), "turnstile-refused", ts.reason);
           return page("Sign in", templates.loginEmail(c, {
             error: "The anti-spam check did not pass. Please try again.", email, siteKey,
           }), { status: 400, turnstile: true });
         }
-        const { challengeId, deliver, limited } = await startLogin({ db, users, email });
+        const { challengeId, deliver, limited } = await startLogin({ db, users: everyone, email });
         // The same two writes for every address: the log adds no timing difference.
         const attempt = await attemptOf(challengeId);
         await pruneLog(db);
-        await log(attempt, whoFor(users, email), "code-requested",
-          deliver ? "" : limited && users.has(String(email).trim().toLowerCase()) ? "a send limit was hit: no code sent" : "no code sent");
+        await log(attempt, whoFor(everyone, email), "code-requested",
+          deliver ? "" : limited && everyone.has(String(email).trim().toLowerCase()) ? "a send limit was hit: no code sent" : "no code sent");
         if (deliver) {
           ctx.waitUntil(sendEmailCode({
             env, site: config.site, request, to: deliver.email, code: deliver.code, minutes: CODE_TTL_S / 60, secondFactor, codeInSubject,
@@ -330,9 +397,9 @@ export function createAdmin(config) {
           return page("Sign in", templates.loginCode(c, { stage }));
         }
         const form = await request.formData();
-        const r = await verifyCode({ db, users, challengeId, code: form.get("code"), secondFactor, limits });
+        const r = await verifyCode({ db, users: everyone, challengeId, code: form.get("code"), secondFactor, limits });
         const attempt = await attemptOf(challengeId);
-        const who = r.email ? whoFor(users, r.email) : "";
+        const who = r.email ? whoFor(everyone, r.email) : "";
         if (!r.ok) {
           if (r.reason === "no-challenge") await log(attempt, who, "expired", "a code was entered after the sign-in had ended");
           else await log(attempt, who, r.reason === "wrong-code" ? "wrong-code" : "refused", r.why);
@@ -354,6 +421,11 @@ export function createAdmin(config) {
             return redirect(`${root}/login/code`);
           }
         }
+        if (r.session.role === "member") {
+          console.log(`[admin] member signed in: ${r.session.email}`);
+          await log(attempt, who, "signed-in", "member");
+          return redirect(landingFor(r.session), [clearChallenge, cookie(MEMBER_COOKIE, r.session.token, r.session.maxAge)]);
+        }
         console.log(`[admin] signed in: ${r.session.email}`);
         await log(attempt, who, "signed-in");
         return redirect(root, [clearChallenge, cookie(SESSION_COOKIE, r.session.token, r.session.maxAge)]);
@@ -361,7 +433,7 @@ export function createAdmin(config) {
 
       if (secondFactor) {
         if (path === "/login/resend" && method === "POST") {
-          const r = await resendNtfyCode({ db, users, challengeId: jar[CHALLENGE_COOKIE] });
+          const r = await resendNtfyCode({ db, users: everyone, challengeId: jar[CHALLENGE_COOKIE] });
           const attempt = await attemptOf(jar[CHALLENGE_COOKIE]);
           if (!r.ok && r.reason === "no-challenge") return redirect(`${root}/login?restart=1`, [clearChallenge]);
           if (!r.ok) {
@@ -381,10 +453,15 @@ export function createAdmin(config) {
         }
       }
 
+      // Ends whichever sessions this browser holds, admin and member.
       if (path === "/logout" && method === "POST") {
-        const ended = await endSession({ db, token: jar[SESSION_COOKIE] });
-        if (ended) await log(ended.attempt, ended.email, "signed-out");
-        return redirect(`${root}/login`, [cookie(SESSION_COOKIE, "", 0)]);
+        const cleared = [cookie(SESSION_COOKIE, "", 0)];
+        for (const token of [jar[SESSION_COOKIE], members ? jar[MEMBER_COOKIE] : undefined]) {
+          const ended = await endSession({ db, token });
+          if (ended) await log(ended.attempt, ended.email, "signed-out");
+        }
+        if (members) cleared.push(cookie(MEMBER_COOKIE, "", 0));
+        return redirect(`${root}/login`, cleared);
       }
 
       // ── everything below needs a session ──────────────────────────────────

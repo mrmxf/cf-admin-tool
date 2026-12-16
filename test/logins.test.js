@@ -2,7 +2,7 @@
 // attempt, paging, the tile, and that a broken log never breaks sign-in.
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { fakeD1, AUTH_MIGRATIONS, LOGINS_MIGRATION } from "./d1.js";
+import { fakeD1, AUTH_MIGRATIONS, LOGINS_MIGRATION, ROLE_MIGRATION } from "./d1.js";
 import { createAdmin } from "../index.js";
 import { maskEmail, RETAIN_S } from "../src/modules/logins.js";
 
@@ -15,7 +15,7 @@ const admin = createAdmin({ site: SITE, requireSecondFactor: false, plugins: [] 
 
 let env, logs, pending, realLog, realFetch, turnstileOk;
 beforeEach(() => {
-  env = { ADMIN_DB: fakeD1(AUTH_MIGRATIONS, LOGINS_MIGRATION), ADMIN_USERS: JSON.stringify([{ email: STAFF }]),
+  env = { ADMIN_DB: fakeD1(AUTH_MIGRATIONS, LOGINS_MIGRATION, ROLE_MIGRATION), ADMIN_USERS: JSON.stringify([{ email: STAFF }]),
     DRY_RUN: "true", TURNSTILE_SITE_KEY: "s", TURNSTILE_SECRET_KEY: "s" };
   logs = [];
   pending = [];
@@ -132,7 +132,7 @@ test("old rows are pruned at the next attempt", async () => {
 });
 
 test("a log that cannot be written never stops a sign-in; the page says it cannot be read", async () => {
-  const db = fakeD1(AUTH_MIGRATIONS, LOGINS_MIGRATION);
+  const db = fakeD1(AUTH_MIGRATIONS, LOGINS_MIGRATION, ROLE_MIGRATION);
   db.sqlite.exec("DROP TABLE auth_events");
   const res = await call("/admin/login", { method: "POST", form: { email: STAFF, "cf-turnstile-response": "t" }, db });
   await Promise.all(pending.splice(0));

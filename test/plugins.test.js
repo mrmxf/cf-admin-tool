@@ -1,6 +1,6 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { fakeD1, AUTH_MIGRATIONS, LOGINS_MIGRATION } from "./d1.js";
+import { fakeD1, AUTH_MIGRATIONS, LOGINS_MIGRATION, ROLE_MIGRATION } from "./d1.js";
 import { createAdmin, normalisePlugins, html } from "../index.js";
 import { startLogin, verifyCode, parseUsers } from "../src/auth.js";
 import { verifyTurnstile } from "../src/turnstile.js";
@@ -43,7 +43,7 @@ const admin = createAdmin({ site: SITE, requireSecondFactor: false, plugins: [ec
 
 let env, realLog, realFetch;
 beforeEach(() => {
-  env = { ADMIN_DB: fakeD1(AUTH_MIGRATIONS, LOGINS_MIGRATION), ADMIN_USERS: USERS, DRY_RUN: "true", TURNSTILE_SITE_KEY: "s", TURNSTILE_SECRET_KEY: "s" };
+  env = { ADMIN_DB: fakeD1(AUTH_MIGRATIONS, LOGINS_MIGRATION, ROLE_MIGRATION), ADMIN_USERS: USERS, DRY_RUN: "true", TURNSTILE_SITE_KEY: "s", TURNSTILE_SECRET_KEY: "s" };
   seen = null;
   realLog = console.log;
   console.log = () => {};

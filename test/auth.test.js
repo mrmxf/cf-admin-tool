@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fakeD1, AUTH_MIGRATIONS, LOGINS_MIGRATION } from "./d1.js";
+import { fakeD1, AUTH_MIGRATIONS, LOGINS_MIGRATION, ROLE_MIGRATION } from "./d1.js";
 import {
   parseUsers, sessionLimits, startLogin, verifyCode, resendNtfyCode, getSession, endSession, challengeStage, NTFY_RESENDS,
   MAX_ATTEMPTS, CODE_TTL_S, NTFY_TTL_S, SESSION_IDLE_S, SESSION_TTL_S, SEND_LIMIT, SEND_WINDOW_S,
@@ -10,7 +10,7 @@ import {
 const USERS = JSON.stringify([{ email: "Staff@Example.org", ntfyTopic: "secret-topic-123" }]);
 // What the visitor-facing flow decides on; email/why are for the sign-in log.
 const core = ({ email, why, ...r }) => r;
-const setup = () => ({ db: fakeD1(AUTH_MIGRATIONS, LOGINS_MIGRATION), users: parseUsers(USERS).users });
+const setup = () => ({ db: fakeD1(AUTH_MIGRATIONS, LOGINS_MIGRATION, ROLE_MIGRATION), users: parseUsers(USERS).users });
 const T = 1_800_000_000;
 
 /** Right code for whatever stage `c` is at, or a guaranteed wrong one. */
@@ -47,7 +47,7 @@ test("full flow: email code, then ntfy code, then a session", async () => {
   assert.equal(n.ok, true);
   assert.equal(n.session.email, "staff@example.org");
   assert.equal(await challengeStage({ db: env.db, challengeId: s.challengeId, now: T }), null, "challenge is used up");
-  assert.deepEqual(await getSession({ ...env, token: n.session.token, now: T }), { email: "staff@example.org" });
+  assert.deepEqual(await getSession({ ...env, token: n.session.token, now: T }), { email: "staff@example.org", role: "admin" });
 
   const stored = env.db.sqlite.prepare("SELECT id_hash FROM sessions").get();
   assert.notEqual(stored.id_hash, n.session.token, "only the hash is stored");
@@ -180,12 +180,12 @@ test("second factor OFF: the emailed code alone gives a session", async () => {
   const r = await verifyCode({ ...env, challengeId: s.challengeId, code: s.deliver.code, secondFactor: false, now: T });
   assert.equal(r.ok, true);
   assert.equal(r.ntfy, undefined, "no phone code made");
-  assert.deepEqual(await getSession({ ...env, token: r.session.token, now: T }), { email: "staff@example.org" });
+  assert.deepEqual(await getSession({ ...env, token: r.session.token, now: T }), { email: "staff@example.org", role: "admin" });
   assert.equal(await challengeStage({ db: env.db, challengeId: s.challengeId, now: T }), null);
 });
 
 test("second factor ON: a user with no topic cannot get past the email step", async () => {
-  const db = fakeD1(AUTH_MIGRATIONS, LOGINS_MIGRATION);
+  const db = fakeD1(AUTH_MIGRATIONS, LOGINS_MIGRATION, ROLE_MIGRATION);
   const users = parseUsers('[{"email":"notopic@example.org"}]').users;
   const s = await startLogin({ db, users, email: "notopic@example.org", now: T });
   const r = await verifyCode({ db, users, challengeId: s.challengeId, code: s.deliver.code, now: T });

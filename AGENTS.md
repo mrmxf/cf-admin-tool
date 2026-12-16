@@ -61,6 +61,11 @@ releases.yaml      version history, newest first. NOT a golang project: tags hav
   id. Its writes never throw and never change a response, and are the same for every
   address. It is the one ADMIN_DB table that deletes: rows past 90 days (`pruneLog`).
 - **Codes and session tokens are stored only as SHA-256 hashes.**
+- **A member is never an admin.** `config.members` users get the member cookie and
+  a `role = 'member'` session; every page under the root wants an `admin` session,
+  and `getSession` checks the row's role AND the address's list today. `whoami` is a
+  method for the consumer's Worker code, never an HTTP route. A member's landing
+  goes through `safeLanding` (same origin only).
 - **FORM_DB is read-only**: all its SQL through `select()` in `src/modules/forms.js`.
   Every forms query is same-origin filtered on `url`; never drop that. Never migrate it.
 - **A workflow changes nothing.** Its only output is ONE event, checked by

@@ -18,6 +18,14 @@
  *   getSession       the signed-in user for a session cookie, or null.
  *   endSession       logout.
  *
+ * ── ADMINS AND MEMBERS ────────────────────────────────────────────────────────
+ * A user has a role: "admin" (ADMIN_USERS) or "member" (config.members' list,
+ * handler.js). One sign-in serves both: mergeUsers puts every admin first, so an
+ * address on both lists is an admin. A session row records its role, and
+ * getSession only honours a row whose role is the one asked for AND whose
+ * address is on that role's list today. A member never passes the second factor
+ * stage: members have no ntfy topic, and the gate is for the admin area.
+ *
  * ── SILENT IGNORE ─────────────────────────────────────────────────────────────
  * An address not on the allowlist gets exactly what an allowlisted one gets: a
  * challenge row, a cookie, the "enter your code" page, and "that code is not
@@ -61,6 +69,8 @@ export const NTFY_RESENDS = 3;             // new phone codes per challenge
 
 const TOUCH_EVERY_S = 60;                  // last_seen writes at most once a minute
 const NTFY_TOPIC = /^[A-Za-z0-9_-]{1,64}$/;
+/** A member's name: one URL path segment, so a consumer can build its landing page from it. */
+export const MEMBER_NAME = /^[a-z0-9-]{1,40}$/;
 
 export const nowS = () => Math.floor(Date.now() / 1000);
 
@@ -87,30 +97,57 @@ const DEFAULT_LIMITS = { ttl: SESSION_TTL_S, idle: SESSION_IDLE_S };
 export const normaliseEmail = (s) => String(s ?? "").trim().toLowerCase();
 
 /**
- * ADMIN_USERS -> Map(email -> {email, ntfyTopic}). Anything malformed makes the
- * whole list empty: fail closed, nobody can log in, and `error` says why.
+ * ADMIN_USERS -> Map(email -> {email, ntfyTopic, role: "admin"}). Anything
+ * malformed makes the whole list empty: fail closed, nobody can log in, and
+ * `error` says why.
  *
  *   [{"email": "a@example.com", "ntfyTopic": "long-unguessable-topic"}]
  *
  * ntfyTopic is optional: only the second factor needs it, and a user without
  * one cannot pass the second factor while it is on (verifyCode fails closed).
+ *
+ * With { role: "member", name: "<the env var>" } it reads a MEMBERS list:
+ *
+ *   [{"email": "b@example.com", "name": "jay"}]
+ *
+ * -> {email, name, ntfyTopic: null, role: "member"}. `name` is required, matches
+ * MEMBER_NAME and is unique; a member has no ntfyTopic.
  */
-export function parseUsers(json) {
+export function parseUsers(json, { role = "admin", name: varName = role === "admin" ? "ADMIN_USERS" : "MEMBER_USERS" } = {}) {
   const users = new Map();
-  if (!json) return { users, error: "ADMIN_USERS is not set" };
+  if (!json) return { users, error: `${varName} is not set` };
   let list;
-  try { list = JSON.parse(json); } catch { return { users, error: "ADMIN_USERS is not valid JSON" }; }
-  if (!Array.isArray(list)) return { users, error: "ADMIN_USERS is not a JSON array" };
+  try { list = JSON.parse(json); } catch { return { users, error: `${varName} is not valid JSON` }; }
+  if (!Array.isArray(list)) return { users, error: `${varName} is not a JSON array` };
+  const names = new Set();
   for (const u of list) {
     const email = normaliseEmail(u?.email);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { users: new Map(), error: "ADMIN_USERS has an entry with no valid email" };
-    if (u?.ntfyTopic != null && !NTFY_TOPIC.test(u.ntfyTopic)) {
-      return { users: new Map(), error: `ADMIN_USERS entry for ${email} has an invalid ntfyTopic` };
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { users: new Map(), error: `${varName} has an entry with no valid email` };
+    if (role === "member") {
+      const name = String(u?.name ?? "");
+      if (!MEMBER_NAME.test(name)) return { users: new Map(), error: `${varName} entry for ${email} needs a name matching ${MEMBER_NAME}` };
+      if (names.has(name)) return { users: new Map(), error: `${varName} has the name ${name} twice` };
+      names.add(name);
+      users.set(email, { email, name, ntfyTopic: null, role });
+      continue;
     }
-    users.set(email, { email, ntfyTopic: u?.ntfyTopic ?? null });
+    if (u?.ntfyTopic != null && !NTFY_TOPIC.test(u.ntfyTopic)) {
+      return { users: new Map(), error: `${varName} entry for ${email} has an invalid ntfyTopic` };
+    }
+    users.set(email, { email, ntfyTopic: u?.ntfyTopic ?? null, role });
   }
-  return { users, error: users.size ? null : "ADMIN_USERS is empty" };
+  return { users, error: users.size ? null : `${varName} is empty` };
 }
+
+/** Everyone who may sign in: every admin, then each member who is not also an admin. */
+export function mergeUsers(admins, members = new Map()) {
+  const all = new Map(admins);
+  for (const [email, m] of members) if (!all.has(email)) all.set(email, m);
+  return all;
+}
+
+/** A user's role; an entry from before roles (no `role`) is an admin. */
+const roleOf = (user) => user?.role ?? "admin";
 
 // ── crypto ──────────────────────────────────────────────────────────────────────
 
@@ -214,7 +251,7 @@ export async function challengeStage({ db, challengeId, now = nowS() }) {
  * @returns {Promise<
  *   {ok: false, reason: "no-challenge" | "burned" | "wrong-code", attemptsLeft?: number, email?: string, why?: string} |
  *   {ok: true, stage: "email", email: string, ntfy: {topic: string, code: string}} |     second factor ON
- *   {ok: true, stage: string, email: string, session: {token: string, email: string, maxAge: number}}
+ *   {ok: true, stage: string, email: string, session: {token: string, email: string, role: string, name?: string, maxAge: number}}
  * >}
  * `email` and `why` are for the sign-in log only: the visitor is never told why.
  */
@@ -255,7 +292,8 @@ export async function verifyCode({ db, users, challengeId, code, secondFactor = 
   if (!user) return burn("not on the allowlist");
 
   if (secondFactor) {
-    if (row.stage === "email") {
+    // Members skip it: they have no topic, and the gate guards the admin area.
+    if (row.stage === "email" && roleOf(user) === "admin") {
       // No topic, no second factor: fail closed rather than skip it.
       if (!user.ntfyTopic) return burn("no ntfy topic for the second factor");
       const ntfyCode = sixDigits();
@@ -266,18 +304,19 @@ export async function verifyCode({ db, users, challengeId, code, secondFactor = 
     }
   }
 
-  return { ok: true, stage: row.stage, email: row.email, session: await issueSession({ db, challengeId, email: row.email, limits, now }) };
+  return { ok: true, stage: row.stage, email: row.email, session: await issueSession({ db, challengeId, user, limits, now }) };
 }
 
 /** Swap a passed challenge for a session. Only the token's hash is stored. */
-async function issueSession({ db, challengeId, email, limits, now }) {
+async function issueSession({ db, challengeId, user, limits, now }) {
   const token = randomToken(32);
+  const role = roleOf(user);
   await db.batch([
     db.prepare("DELETE FROM challenges WHERE id = ?").bind(challengeId),
-    db.prepare("INSERT INTO sessions (id_hash, email, created_at, expires_at, last_seen, attempt) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(await sha256(token), email, now, now + limits.ttl, now, await attemptOf(challengeId)),
+    db.prepare("INSERT INTO sessions (id_hash, email, created_at, expires_at, last_seen, attempt, role) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(await sha256(token), user.email, now, now + limits.ttl, now, await attemptOf(challengeId), role),
   ]);
-  return { token, email, maxAge: limits.ttl };
+  return { token, email: user.email, role, ...(role === "member" ? { name: user.name } : {}), maxAge: limits.ttl };
 }
 
 /**
@@ -304,23 +343,30 @@ export async function resendNtfyCode({ db, users, challengeId, now = nowS() }) {
   return { ok: true, email: row.email, ntfy: { topic: user.ntfyTopic, code } };
 }
 
-/** @returns {Promise<null | {email: string}>} */
-export async function getSession({ db, users, token, limits = DEFAULT_LIMITS, now = nowS() }) {
+/**
+ * The session for a token, if it is a `role` session ("admin" by default) and
+ * its address is still on that role's list in `users`.
+ * @returns {Promise<null | {email: string, role: string, name?: string}>}
+ */
+export async function getSession({ db, users, token, role = "admin", limits = DEFAULT_LIMITS, now = nowS() }) {
   if (!token || !/^[0-9a-f]{64}$/.test(token)) return null;
   const idHash = await sha256(token);
   const row = await db.prepare(
-    "SELECT email, expires_at AS expiresAt, last_seen AS lastSeen FROM sessions WHERE id_hash = ?",
+    "SELECT email, role, expires_at AS expiresAt, last_seen AS lastSeen FROM sessions WHERE id_hash = ?",
   ).bind(idHash).first();
   if (!row) return null;
-  // Expired, idle, or taken off the allowlist since signing in.
-  if (row.expiresAt < now || row.lastSeen + limits.idle < now || !users.has(row.email)) {
+  // Another role's session is not this one's: refuse it, but leave it alone.
+  if (row.role !== role) return null;
+  const user = users.get(row.email);
+  // Expired, idle, or taken off the list (or moved to another role) since signing in.
+  if (row.expiresAt < now || row.lastSeen + limits.idle < now || !user || roleOf(user) !== role) {
     await db.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(idHash).run();
     return null;
   }
   if (now - row.lastSeen >= TOUCH_EVERY_S) {
     await db.prepare("UPDATE sessions SET last_seen = ? WHERE id_hash = ?").bind(now, idHash).run();
   }
-  return { email: row.email };
+  return { email: row.email, role, ...(role === "member" ? { name: user.name } : {}) };
 }
 
 /** @returns {Promise<null | {email: string, attempt: string}>} the session that ended, for the sign-in log */

@@ -24,6 +24,8 @@ export default createAdmin({
   timeZone: "Europe/London",                    // how times are shown
   requireSecondFactor: true,                    // the push code after the emailed one
   codeInSubject: false,                         // true: subject "123456 is your <name> code"
+  members: { usersVar: "MEMBER_USERS",          // optional: a second list (see Members)
+             landing: (m) => `/u/${m.name}` },
   copy: { dashboardIntro: "...", healthTile: "Health" },  // any key of DEFAULT_COPY
   dashboard: { order: ["admin-health"] },       // optional: tile ids first; the rest alphabetical
   templates: { header: (ctx) => html`...` },    // any template, core or plugin, by name
@@ -198,6 +200,36 @@ the default.
 
 Codes and session tokens are stored only as SHA-256 hashes; rate limits are
 keyed by a hash of the address. No IP address is stored anywhere.
+
+### Members (optional, >= 0.11.0)
+
+`config.members` lets a second list sign in through the same `<root>/login`,
+for pages of the consumer's own outside the admin area:
+
+```js
+members: { usersVar: "REGULAR_USERS", landing: (member) => `/u/${member.name}` }
+```
+
+`env[usersVar]` (default `MEMBER_USERS`; a secret) is
+`[{"email": "...", "name": "jay"}]`. `name` is required, unique and matches
+`[a-z0-9-]{1,40}`, so it is safe in a path. The admins are tried first: an
+address on both lists is an admin. A member
+
+- signs in on the emailed code alone: the second factor guards the admin area;
+- gets the `__Host-member-s` cookie, never `__Host-admin-s`, and is sent to
+  `landing(member)`. A landing that is not a path on this origin (`//host`,
+  `https://...`, or a throw) becomes `/`;
+- never gets into the admin area: every page under the root wants an admin
+  session, and a session row carries its role (migration 0007), so a member's
+  token in the admin cookie is still not an admin;
+- is signed out by `POST <root>/logout`, which ends both kinds of session.
+
+The consumer's own pages ask `app.whoami(request, env)`: `{role: "admin",
+email}`, `{role: "member", email, name}` or `null`. It is a method, not a
+route: expose it from the admin Worker over RPC (a `WorkerEntrypoint` a site
+Worker binds to), never as a public URL. Taking someone off the list ends their
+session at the next request, as for admins. The default `copy.loginIntro` says
+"admin list"; a consumer with members will want its own.
 
 **The sign-in log** (`auth_events`, migration 0006; `src/modules/logins.js`)
 records every step of every attempt, per origin: code requested (and whether a
