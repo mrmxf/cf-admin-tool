@@ -27,9 +27,9 @@
  * /login/resend does not exist.
  *
  * config.pushCode (default false; needs requireSecondFactor: false) pushes the
- * SAME emailed code to the admin's ntfyTopic as well - a second channel, not a
- * second factor. Only an admin on ADMIN_USERS WITH an ntfyTopic gets it; a
- * member, an admin without a topic and an unknown address get nothing. It goes
+ * SAME emailed code to the user's ntfyTopic as well - a second channel, not a
+ * second factor. Anyone on ADMIN_USERS or the members' list WITH an ntfyTopic
+ * gets it; someone without a topic and an unknown address get nothing. It goes
  * out in ctx.waitUntil like the email (no timing difference), and a failure is
  * only logged: the email is still the way in.
  *
@@ -515,7 +515,7 @@ export function createAdmin(config) {
       };
 
       const checks = () => Promise.all([
-        coreChecks(env, { secondFactor, pushCode }),
+        coreChecks(env, { secondFactor, pushCode, membersVar: members?.usersVar }),
         ...plugins.filter((p) => p.health).map((p) => guarded(p, "health",
           [{ name: `Plugin: ${p.label || p.id}`, ok: false, detail: "its health check failed - see the Worker log" }],
           () => p.health(env, adminFor(p)))),

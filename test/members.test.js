@@ -135,6 +135,15 @@ test("parseUsers for members: a name is required, valid and unique; mergeUsers p
   assert.match(p([{ email: "a@example.org", name: "../x" }]).error, /needs a name/);
   assert.match(p([{ email: "a@example.org", name: "a" }, { email: "b@example.org", name: "a" }]).error, /the name a twice/);
   assert.match(parseUsers("", { role: "member", name: "REGULAR_USERS" }).error, /REGULAR_USERS is not set/);
+  // An optional ntfyTopic, checked like an admin's: a bad one empties the list (fail closed).
+  assert.deepEqual(p([{ email: "a@example.org", name: "a", ntfyTopic: "topic-a" }]).users.get("a@example.org"),
+    { email: "a@example.org", name: "a", ntfyTopic: "topic-a", role: "member" });
+  assert.equal(p([{ email: "a@example.org", name: "a" }]).users.get("a@example.org").ntfyTopic, null);
+  for (const bad of ["a/b", "", "x".repeat(65)]) {
+    const r = p([{ email: "a@example.org", name: "a", ntfyTopic: bad }]);
+    assert.match(r.error, /REGULAR_USERS entry for a@example.org has an invalid ntfyTopic/, String(bad));
+    assert.equal(r.users.size, 0);
+  }
 
   const admins = parseUsers(JSON.stringify([{ email: "a@example.org" }])).users;
   const members = p([{ email: "a@example.org", name: "a" }, { email: "b@example.org", name: "b" }]).users;

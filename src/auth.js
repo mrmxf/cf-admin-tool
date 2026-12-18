@@ -114,8 +114,10 @@ export const normaliseEmail = (s) => String(s ?? "").trim().toLowerCase();
  *
  *   [{"email": "b@example.com", "name": "jay"}]
  *
- * -> {email, name, ntfyTopic: null, role: "member"}. `name` is required, matches
- * MEMBER_NAME and is unique; a member has no ntfyTopic.
+ * -> {email, name, ntfyTopic, role: "member"}. `name` is required, matches
+ * MEMBER_NAME and is unique. ntfyTopic is optional, as for an admin: with
+ * config.pushCode the emailed code also goes there (a member never has the
+ * second factor, so it is only ever that second channel).
  */
 export function parseUsers(json, { role = "admin", name: varName = role === "admin" ? "ADMIN_USERS" : "MEMBER_USERS" } = {}) {
   const users = new Map();
@@ -132,13 +134,12 @@ export function parseUsers(json, { role = "admin", name: varName = role === "adm
       if (!MEMBER_NAME.test(name)) return { users: new Map(), error: `${varName} entry for ${email} needs a name matching ${MEMBER_NAME}` };
       if (names.has(name)) return { users: new Map(), error: `${varName} has the name ${name} twice` };
       names.add(name);
-      users.set(email, { email, name, ntfyTopic: null, role });
-      continue;
     }
     if (u?.ntfyTopic != null && !NTFY_TOPIC.test(u.ntfyTopic)) {
       return { users: new Map(), error: `${varName} entry for ${email} has an invalid ntfyTopic` };
     }
-    users.set(email, { email, ntfyTopic: u?.ntfyTopic ?? null, role });
+    const ntfyTopic = u?.ntfyTopic ?? null;
+    users.set(email, role === "member" ? { email, name: String(u.name), ntfyTopic, role } : { email, ntfyTopic, role });
   }
   return { users, error: users.size ? null : `${varName} is empty` };
 }
@@ -235,8 +236,8 @@ export async function startLogin({ db, users, email, now = nowS() }) {
   let deliver = null;
   if (users.has(email) && inWindow && inDay) {
     hash = codeHashed;
-    // ntfyTopic: where config.pushCode sends the SAME code too (handler.js). Only
-    // an admin entry can carry one; a member's is always null (parseUsers).
+    // ntfyTopic: where config.pushCode sends the SAME code too (handler.js), for
+    // an admin or a member whose entry has one.
     deliver = { email, code, ntfyTopic: users.get(email).ntfyTopic ?? null };
   }
   await db.prepare(

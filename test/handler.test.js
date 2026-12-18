@@ -256,7 +256,10 @@ function liveDelivery(sent, { ntfyStatus = 200 } = {}) {
     { email: "staff@example.org", ntfyTopic: "topic-abc" },
     { email: "plain@example.org" },
   ]);
-  env.MEMBER_USERS = JSON.stringify([{ email: "jay@example.org", name: "jay" }]);
+  env.MEMBER_USERS = JSON.stringify([
+    { email: "jay@example.org", name: "jay" },
+    { email: "kim@example.org", name: "kim", ntfyTopic: "topic-kim" },
+  ]);
   globalThis.fetch = async (u, init = {}) => {
     u = String(u);
     if (u.includes("turnstile")) return Response.json({ success: true });
@@ -299,7 +302,7 @@ test("pushCode: an admin with an ntfyTopic gets the SAME code by email and by nt
   assert.equal((await (await goWith(app, "/admin/health")).json()).pushCode, true);
 });
 
-test("pushCode: no push for an admin without a topic, a member, or an address not on a list", async () => {
+test("pushCode: no push for an admin without a topic, a member without one, or an address not on a list", async () => {
   const sent = [];
   liveDelivery(sent);
   const app = pushAdmin();
@@ -307,6 +310,33 @@ test("pushCode: no push for an admin without a topic, a member, or an address no
     await goWith(app, "/admin/login", { method: "POST", form: { email, "cf-turnstile-response": "t" } });
   }
   assert.deepEqual(sent.map((s) => `${s.via}:${s.to}`).sort(), ["email:jay@example.org", "email:plain@example.org"]);
+});
+
+test("pushCode: a member with an ntfyTopic gets the SAME code by email and by ntfy; it signs in as the member", async () => {
+  const sent = [];
+  liveDelivery(sent);
+  const app = pushAdmin();
+  let res = await goWith(app, "/admin/login", { method: "POST", form: { email: "kim@example.org", "cf-turnstile-response": "t" } });
+  const jar = `__Host-admin-ch=${cookiesOf(res)["__Host-admin-ch"]}`;
+  assert.deepEqual(sent.map((s) => `${s.via}:${s.to}`).sort(), ["email:kim@example.org", "ntfy:topic-kim"]);
+  assert.equal(sent[0].code, sent[1].code, "one code, two channels");
+  assert.ok((await loginSteps()).some((r) => r.step === "code-pushed"));
+  res = await goWith(app, "/admin/login/code", { method: "POST", form: { code: sent[1].code }, cookie: jar });
+  assert.equal(res.headers.get("location"), "/u/kim", "a member, never the admin area");
+  assert.ok(cookiesOf(res)["__Host-member-s"], "the member cookie");
+  assert.equal(cookiesOf(res)["__Host-admin-s"], undefined, "never the admin cookie");
+});
+
+test("pushCode: the push title names the site and the code, never \"admin\"", async () => {
+  const titles = [];
+  liveDelivery([]);
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (u, init = {}) => {
+    if (String(u).startsWith("https://ntfy.sh/")) titles.push(init.headers.Title);
+    return inner(u, init);
+  };
+  await goWith(pushAdmin(), "/admin/login", { method: "POST", form: { email: "kim@example.org", "cf-turnstile-response": "t" } });
+  assert.deepEqual(titles, ["Test Site sign-in code"]);
 });
 
 test("pushCode: the push goes out in waitUntil, after the response, like the email", async () => {

@@ -65,8 +65,12 @@ export async function coreFlags(env, { secondFactor = true, pushCode = false } =
 }
 
 /** The core's checks, in words, for the signed-in dashboard. */
-export async function coreChecks(env, { secondFactor = true, pushCode = false } = {}) {
+export async function coreChecks(env, { secondFactor = true, pushCode = false, membersVar = null } = {}) {
   const { users, error } = parseUsers(env.ADMIN_USERS);
+  const withTopic = (m) => [...m.values()].filter((u) => u.ntfyTopic).length;
+  const memberList = membersVar ? parseUsers(env[membersVar], { role: "member", name: membersVar }).users : null;
+  const pushedTo = `each admin with an ntfyTopic (${withTopic(users)} of ${users.size})` +
+    (memberList ? ` and each member with one (${withTopic(memberList)} of ${memberList.size})` : "");
   return [
     { name: "Admin database (ADMIN_DB)", ...await dbPing(env.ADMIN_DB, "SELECT 1 FROM sessions LIMIT 1") },
     { name: "Admin users", ok: users.size > 0, detail: error ?? `${users.size} on the allowlist` },
@@ -83,7 +87,7 @@ export async function coreChecks(env, { secondFactor = true, pushCode = false } 
           name: "Code push (ntfy)",
           ok: env.DRY_RUN === "true" ? null : true,
           detail: env.DRY_RUN === "true" ? "dry run - codes printed to the console"
-            : `the emailed code, also to each admin with an ntfyTopic (${[...users.values()].filter((u) => u.ntfyTopic).length} of ${users.size}) via ${env.NTFY_SERVER || "https://ntfy.sh"}`,
+            : `the emailed code, also to ${pushedTo} via ${env.NTFY_SERVER || "https://ntfy.sh"}`,
         }
         : { name: "Second factor (ntfy)", ok: null, detail: "OFF - sign-in is the emailed code alone (requireSecondFactor: false)" }
       : {

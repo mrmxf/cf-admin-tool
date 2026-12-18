@@ -50,7 +50,8 @@ releases.yaml      version history, newest first. NOT a golang project: tags hav
 - **Sign-in leaks nothing.** A non-allowlisted address gets the identical response,
   cookie and database work (rate limits counted, a code made and hashed). The email
   code goes out in `ctx.waitUntil`, never before the response, and so does a
-  `pushCode` push of the same code (a failure only logged). The second factor's
+  `pushCode` push of the same code to the user's `ntfyTopic`, admin or member (a
+  failure only logged). The second factor's
   push code is awaited and a failure shown: by then the address is proven.
 - **The second factor is ONE flag**, `requireSecondFactor`. Its code lives only inside
   `if (secondFactor) {}` blocks (auth.js `verifyCode`, handler.js). A new channel

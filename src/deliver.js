@@ -144,7 +144,8 @@ export async function sendNtfyCode({ env, site, request, topic, code, minutes })
   }
   const server = (env.NTFY_SERVER || DEFAULT_NTFY_SERVER).replace(/\/+$/, "");
   const headers = {
-    Title: headerSafe(`${site.name} admin login`),
+    // Not "admin": members get this push too.
+    Title: headerSafe(`${site.name} sign-in code`),
     Priority: "high",
     Tags: "key",
   };

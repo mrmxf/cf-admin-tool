@@ -24,7 +24,7 @@ export default createAdmin({
   timeZone: "Europe/London",                    // how times are shown
   requireSecondFactor: true,                    // the push code after the emailed one
   codeInSubject: false,                         // true: subject "123456 is your <name> code"
-  pushCode: false,                              // true: the emailed code also to an admin's ntfyTopic
+  pushCode: false,                              // true: the emailed code also to a user's ntfyTopic
   members: { usersVar: "MEMBER_USERS",          // optional: a second list (see Members)
              landing: (m) => `/u/${m.name}` },
   copy: { dashboardIntro: "...", healthTile: "Health" },  // any key of DEFAULT_COPY
@@ -191,9 +191,11 @@ the default.
    handler.js), so a different channel replaces only those.
 
    `pushCode: true` (needs `requireSecondFactor: false`) sends the SAME
-   emailed code to the admin's ntfy topic as well: a second channel, not a
-   second factor. Only an admin on `ADMIN_USERS` with an `ntfyTopic` gets it;
-   members, admins without a topic and unknown addresses get the email alone.
+   emailed code to the user's ntfy topic as well: a second channel, not a
+   second factor. Anyone on `ADMIN_USERS` or the members' list with an
+   `ntfyTopic` gets it (0.13.0: members too); someone without a topic and
+   unknown addresses get the email alone. The push is titled
+   "<name> sign-in code", never "admin".
    The push goes out in `ctx.waitUntil` like the email, and a failure (ntfy.sh
    answering 429, below) is only logged, as "code push not sent": the email is
    still the way in. `/health` shows `pushCode`.
@@ -221,7 +223,9 @@ members: { usersVar: "REGULAR_USERS", landing: (member) => `/u/${member.name}` }
 
 `env[usersVar]` (default `MEMBER_USERS`; a secret) is
 `[{"email": "...", "name": "jay"}]`. `name` is required, unique and matches
-`[a-z0-9-]{1,40}`, so it is safe in a path. The admins are tried first: an
+`[a-z0-9-]{1,40}`, so it is safe in a path. `ntfyTopic` is optional and checked as
+an admin's is (a bad one empties the list): with `pushCode` the member's code also
+goes there. The admins are tried first: an
 address on both lists is an admin. A member
 
 - signs in on the emailed code alone: the second factor guards the admin area;
