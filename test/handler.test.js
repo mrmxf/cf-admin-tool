@@ -237,3 +237,113 @@ test("requireSecondFactor: false - the emailed code signs you in; no push, no re
   assert.equal((await go("/admin/login/resend", { method: "POST", cookie: jar })).status, 403, "resend route gone");
   assert.equal((await (await go("/admin/health")).json()).secondFactor, false);
 });
+
+// ── pushCode: the SAME emailed code, also to an admin's ntfyTopic ─────────────────
+
+const pushAdmin = (more = {}) => createAdmin({
+  site: { name: "Test Site", url: "https://site.example", lang: "en-GB", fonts: {}, theme: { dark: THEME } },
+  requireSecondFactor: false, pushCode: true,
+  members: { usersVar: "MEMBER_USERS", landing: (m) => `/u/${m.name}` },
+  ...more,
+});
+
+/** Live delivery (DRY_RUN off) with mail and ntfy recorded; ntfyStatus decides ntfy's answer. */
+function liveDelivery(sent, { ntfyStatus = 200 } = {}) {
+  env.DRY_RUN = "false";
+  env.MAILTRAP_API_TOKEN = "mt";
+  env.ADMIN_SENDER = "admin@site.example";
+  env.ADMIN_USERS = JSON.stringify([
+    { email: "staff@example.org", ntfyTopic: "topic-abc" },
+    { email: "plain@example.org" },
+  ]);
+  env.MEMBER_USERS = JSON.stringify([{ email: "jay@example.org", name: "jay" }]);
+  globalThis.fetch = async (u, init = {}) => {
+    u = String(u);
+    if (u.includes("turnstile")) return Response.json({ success: true });
+    if (u.includes("mailtrap")) {
+      const body = JSON.parse(init.body);
+      sent.push({ via: "email", to: body.to[0].email, code: body.text.match(/\d{6}/)[0] });
+      return Response.json({ success: true });
+    }
+    if (u.startsWith("https://ntfy.sh/")) {
+      sent.push({ via: "ntfy", to: u.slice("https://ntfy.sh/".length), code: String(init.body).match(/\d{6}/)?.[0] });
+      if (ntfyStatus !== 200) return Response.json({ code: 42901, http: 429, error: "limit reached: too many requests" }, { status: 429 });
+      return Response.json({ id: "x" });
+    }
+    throw new Error(`unexpected fetch ${u}`);
+  };
+}
+
+async function goWith(app, path, opts = {}) {
+  const headers = { cookie: opts.cookie ?? "", origin: ORIGIN };
+  const res = await app.fetch(new Request(`${ORIGIN}${path}`, {
+    method: opts.method ?? "GET", headers, body: opts.form ? new URLSearchParams(opts.form) : undefined,
+  }), env, opts.ctx ?? ctx);
+  await Promise.all(pending.splice(0));
+  return res;
+}
+
+const loginSteps = async () => (await env.ADMIN_DB.prepare("SELECT step, detail FROM auth_events ORDER BY id").all()).results;
+
+test("pushCode: an admin with an ntfyTopic gets the SAME code by email and by ntfy; it signs in", async () => {
+  const sent = [];
+  liveDelivery(sent);
+  const app = pushAdmin();
+  let res = await goWith(app, "/admin/login", { method: "POST", form: { email: "staff@example.org", "cf-turnstile-response": "t" } });
+  const jar = `__Host-admin-ch=${cookiesOf(res)["__Host-admin-ch"]}`;
+  assert.deepEqual(sent.map((s) => `${s.via}:${s.to}`).sort(), ["email:staff@example.org", "ntfy:topic-abc"]);
+  assert.equal(sent[0].code, sent[1].code, "one code, two channels");
+  assert.ok((await loginSteps()).some((r) => r.step === "code-pushed"));
+  res = await goWith(app, "/admin/login/code", { method: "POST", form: { code: sent[1].code }, cookie: jar });
+  assert.equal(res.headers.get("location"), "/admin");
+  assert.equal((await (await goWith(app, "/admin/health")).json()).pushCode, true);
+});
+
+test("pushCode: no push for an admin without a topic, a member, or an address not on a list", async () => {
+  const sent = [];
+  liveDelivery(sent);
+  const app = pushAdmin();
+  for (const email of ["plain@example.org", "jay@example.org", "stranger@example.org"]) {
+    await goWith(app, "/admin/login", { method: "POST", form: { email, "cf-turnstile-response": "t" } });
+  }
+  assert.deepEqual(sent.map((s) => `${s.via}:${s.to}`).sort(), ["email:jay@example.org", "email:plain@example.org"]);
+});
+
+test("pushCode: the push goes out in waitUntil, after the response, like the email", async () => {
+  const sent = [];
+  liveDelivery(sent);
+  const held = [];
+  const res = await goWith(pushAdmin(), "/admin/login", {
+    method: "POST", form: { email: "staff@example.org", "cf-turnstile-response": "t" }, ctx: { waitUntil: (p) => held.push(p) },
+  });
+  assert.equal(res.status, 303);
+  assert.equal(held.length, 2, "email + push, both deferred");
+  await Promise.all(held);
+  assert.equal(sent.filter((s) => s.via === "ntfy").length, 1);
+});
+
+test("pushCode: ntfy refusing (429) is logged, and the emailed code still signs in", async () => {
+  const sent = [];
+  liveDelivery(sent, { ntfyStatus: 429 });
+  const app = pushAdmin();
+  let res = await goWith(app, "/admin/login", { method: "POST", form: { email: "staff@example.org", "cf-turnstile-response": "t" } });
+  const jar = `__Host-admin-ch=${cookiesOf(res)["__Host-admin-ch"]}`;
+  const notPushed = (await loginSteps()).find((r) => r.step === "code-not-pushed");
+  assert.match(notPushed.detail, /429.*too many requests/);
+  res = await goWith(app, "/admin/login/code", { method: "POST", form: { code: sent.find((s) => s.via === "email").code }, cookie: jar });
+  assert.equal(res.headers.get("location"), "/admin");
+});
+
+test("pushCode: off by default - an admin with a topic gets the email only", async () => {
+  const sent = [];
+  liveDelivery(sent);
+  await goWith(pushAdmin({ pushCode: false }), "/admin/login", { method: "POST", form: { email: "staff@example.org", "cf-turnstile-response": "t" } });
+  assert.deepEqual(sent.map((s) => s.via), ["email"]);
+  assert.equal((await (await goWith(pushAdmin({ pushCode: false }), "/admin/health")).json()).pushCode, false);
+});
+
+test("pushCode: refused with the second factor on (the phone alone would sign in), and must be a boolean", () => {
+  const site = { name: "T", url: "https://site.example", lang: "en-GB", fonts: {}, theme: { dark: THEME } };
+  assert.throws(() => createAdmin({ site, pushCode: true }), /pushCode needs requireSecondFactor: false/);
+  assert.throws(() => createAdmin({ site, pushCode: "yes", requireSecondFactor: false }), /pushCode must be true or false/);
+});

@@ -24,6 +24,7 @@ export default createAdmin({
   timeZone: "Europe/London",                    // how times are shown
   requireSecondFactor: true,                    // the push code after the emailed one
   codeInSubject: false,                         // true: subject "123456 is your <name> code"
+  pushCode: false,                              // true: the emailed code also to an admin's ntfyTopic
   members: { usersVar: "MEMBER_USERS",          // optional: a second list (see Members)
              landing: (m) => `/u/${m.name}` },
   copy: { dashboardIntro: "...", healthTile: "Health" },  // any key of DEFAULT_COPY
@@ -189,6 +190,14 @@ the default.
    sits inside an `if (secondFactor) {}` block (auth.js `verifyCode`,
    handler.js), so a different channel replaces only those.
 
+   `pushCode: true` (needs `requireSecondFactor: false`) sends the SAME
+   emailed code to the admin's ntfy topic as well: a second channel, not a
+   second factor. Only an admin on `ADMIN_USERS` with an `ntfyTopic` gets it;
+   members, admins without a topic and unknown addresses get the email alone.
+   The push goes out in `ctx.waitUntil` like the email, and a failure (ntfy.sh
+   answering 429, below) is only logged, as "code push not sent": the email is
+   still the way in. `/health` shows `pushCode`.
+
    The email's subject is "<name> admin login code". `codeInSubject: true`
    makes it "123456 is your <name> code", so a phone or desktop notification
    shows the code without opening the mail. The cost: the code is then on the
@@ -249,7 +258,9 @@ sign-in. Rows older than 90 days are deleted at the next attempt.
 ```
 
 On ntfy.sh **the topic name is the password**: anyone who knows it can read that
-person's codes. Make it long and random (`openssl rand -hex 16`), and keep it
+person's codes. Make it long and random (`openssl rand -hex 16`, or 20 characters of
+lowercase Crockford base32, `0-9a-hjkmnp-tv-z`: 100 bits, no characters that
+look alike or break a command line), and keep it
 only in the secret. For a self-hosted ntfy with access control, set
 `NTFY_SERVER` and the `NTFY_TOKEN` secret. A malformed list means nobody can
 sign in (fail closed); `/health` shows `usersConfigured: false`.

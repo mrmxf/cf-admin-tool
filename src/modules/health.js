@@ -51,7 +51,7 @@ export async function formHealth(env, form, origin) {
 }
 
 /** The core's flags for the public /health endpoint. */
-export async function coreFlags(env, { secondFactor = true } = {}) {
+export async function coreFlags(env, { secondFactor = true, pushCode = false } = {}) {
   const { users } = parseUsers(env.ADMIN_USERS);
   return {
     adminDb: (await dbPing(env.ADMIN_DB, "SELECT 1 FROM sessions LIMIT 1")).ok,
@@ -60,11 +60,12 @@ export async function coreFlags(env, { secondFactor = true } = {}) {
     turnstileConfigured: Boolean(env.TURNSTILE_SECRET_KEY && env.TURNSTILE_SITE_KEY),
     dryRun: env.DRY_RUN === "true",
     secondFactor,
+    pushCode,
   };
 }
 
 /** The core's checks, in words, for the signed-in dashboard. */
-export async function coreChecks(env, { secondFactor = true } = {}) {
+export async function coreChecks(env, { secondFactor = true, pushCode = false } = {}) {
   const { users, error } = parseUsers(env.ADMIN_USERS);
   return [
     { name: "Admin database (ADMIN_DB)", ...await dbPing(env.ADMIN_DB, "SELECT 1 FROM sessions LIMIT 1") },
@@ -77,7 +78,14 @@ export async function coreChecks(env, { secondFactor = true } = {}) {
         : (env.ADMIN_SENDER || "ADMIN_SENDER missing"),
     },
     secondFactor === false
-      ? { name: "Second factor (ntfy)", ok: null, detail: "OFF - sign-in is the emailed code alone (requireSecondFactor: false)" }
+      ? pushCode
+        ? {
+          name: "Code push (ntfy)",
+          ok: env.DRY_RUN === "true" ? null : true,
+          detail: env.DRY_RUN === "true" ? "dry run - codes printed to the console"
+            : `the emailed code, also to each admin with an ntfyTopic (${[...users.values()].filter((u) => u.ntfyTopic).length} of ${users.size}) via ${env.NTFY_SERVER || "https://ntfy.sh"}`,
+        }
+        : { name: "Second factor (ntfy)", ok: null, detail: "OFF - sign-in is the emailed code alone (requireSecondFactor: false)" }
       : {
         name: "Second factor (ntfy)",
         ok: env.DRY_RUN === "true" ? null : true,

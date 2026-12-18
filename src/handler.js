@@ -26,6 +26,13 @@
  * SECOND FACTOR GATE in auth.js. Off: the emailed code alone signs you in, and
  * /login/resend does not exist.
  *
+ * config.pushCode (default false; needs requireSecondFactor: false) pushes the
+ * SAME emailed code to the admin's ntfyTopic as well - a second channel, not a
+ * second factor. Only an admin on ADMIN_USERS WITH an ntfyTopic gets it; a
+ * member, an admin without a topic and an unknown address get nothing. It goes
+ * out in ctx.waitUntil like the email (no timing difference), and a failure is
+ * only logged: the email is still the way in.
+ *
  * ── MEMBERS (optional) ───────────────────────────────────────────────────────────
  * config.members = { usersVar: "MEMBER_USERS", landing: (member) => "/path" }
  * lets a second list sign in through the same <root>/login: env[usersVar] is
@@ -150,6 +157,13 @@ function checkConfig(config) {
     if (!m || typeof m.landing !== "function") throw new Error("createAdmin: members.landing must be a function (member) => path");
     if (m.usersVar !== undefined && !ENV_NAME.test(m.usersVar)) throw new Error(`createAdmin: members.usersVar must match ${ENV_NAME}`);
   }
+  if (config.pushCode !== undefined && typeof config.pushCode !== "boolean") {
+    throw new Error("createAdmin: pushCode must be true or false");
+  }
+  if (config.pushCode === true && config.requireSecondFactor !== false) {
+    // Both codes would reach the phone: the phone alone would sign in.
+    throw new Error("createAdmin: pushCode needs requireSecondFactor: false");
+  }
   if (config.forms || config.workflows || config.views) {
     throw new Error("createAdmin: forms, workflows and views moved into a plugin - " +
       "plugins: [formsPlugin({ toRecord, list, workflows, views })]");
@@ -268,6 +282,7 @@ export function createAdmin(config) {
   const configRoot = normaliseRoot(config.root ?? "/admin");
   const secondFactor = config.requireSecondFactor !== false;
   const codeInSubject = config.codeInSubject === true;
+  const pushCode = config.pushCode === true;
   const liveHost = new URL(config.site.url).host;
   const tileOrder = config.dashboard?.order ?? [];
   const members = config.members ? { usersVar: config.members.usersVar ?? "MEMBER_USERS", landing: config.members.landing } : null;
@@ -317,7 +332,7 @@ export function createAdmin(config) {
       if (method === "POST" && request.headers.get("origin") !== url.origin) return text("Forbidden", 403);
 
       if (path === "/health" && GET) {
-        const flags = await coreFlags(env, { secondFactor });
+        const flags = await coreFlags(env, { secondFactor, pushCode });
         for (const p of plugins.filter((x) => x.flags)) {
           Object.assign(flags, await guarded(p, "flags", {}, () => p.flags(env)));
         }
@@ -385,6 +400,16 @@ export function createAdmin(config) {
               console.log(`[admin] email code failed: ${err.message}`);
               return log(attempt, deliver.email, "code-not-sent", err.message);
             }));
+          if (pushCode && deliver.ntfyTopic) {
+            // The same code, also to the phone. waitUntil like the email; a failure is only logged.
+            ctx.waitUntil(sendNtfyCode({
+              env, site: config.site, request, topic: deliver.ntfyTopic, code: deliver.code, minutes: CODE_TTL_S / 60,
+            }).then((r) => log(attempt, deliver.email, r?.ok ? "code-pushed" : "code-not-pushed", r?.ok ? "" : r?.reason))
+              .catch((err) => {
+                console.log(`[admin] push code failed: ${err.message}`);
+                return log(attempt, deliver.email, "code-not-pushed", err.message);
+              }));
+          }
         }
         return redirect(`${root}/login/code`, [cookie(CHALLENGE_COOKIE, challengeId, CODE_TTL_S)]);
       }
@@ -490,7 +515,7 @@ export function createAdmin(config) {
       };
 
       const checks = () => Promise.all([
-        coreChecks(env, { secondFactor }),
+        coreChecks(env, { secondFactor, pushCode }),
         ...plugins.filter((p) => p.health).map((p) => guarded(p, "health",
           [{ name: `Plugin: ${p.label || p.id}`, ok: false, detail: "its health check failed - see the Worker log" }],
           () => p.health(env, adminFor(p)))),

@@ -49,11 +49,13 @@ releases.yaml      version history, newest first. NOT a golang project: tags hav
   response; do not add a way around them.
 - **Sign-in leaks nothing.** A non-allowlisted address gets the identical response,
   cookie and database work (rate limits counted, a code made and hashed). The email
-  code goes out in `ctx.waitUntil`, never before the response. The push code is
-  awaited and a failure shown: by then the address is proven.
+  code goes out in `ctx.waitUntil`, never before the response, and so does a
+  `pushCode` push of the same code (a failure only logged). The second factor's
+  push code is awaited and a failure shown: by then the address is proven.
 - **The second factor is ONE flag**, `requireSecondFactor`. Its code lives only inside
   `if (secondFactor) {}` blocks (auth.js `verifyCode`, handler.js). A new channel
-  replaces those blocks, nothing else.
+  replaces those blocks, nothing else. `pushCode` is not a second factor (the same
+  code, a second channel) and is refused while the second factor is on.
 - **Rate limits are keyed by a hash of the address**, never the address. No IP address
   is stored anywhere.
 - **The sign-in log** (`src/modules/logins.js`) stores an allowlisted address in full,
@@ -88,6 +90,14 @@ releases.yaml      version history, newest first. NOT a golang project: tags hav
 - **Migrations are append-only too.** Never edit what a shipped migration does; a new
   column is a new file.
 - **Security fixes need a test** that fails without them.
+
+## Reminders
+
+- **2027-01-01: take in the ntfy topic generator.** A plugin that generates
+  ntfyTopic values for `ADMIN_USERS` is being proven in a consumer first
+  (`cf-admin/src/plugins/ntfy-topic.js` + `random.js`, optional secret
+  `RANDOM_API_KEY`). Once stable, move it here as an exported plugin and delete the
+  consumer's copy.
 
 ## Releasing
 

@@ -1,6 +1,10 @@
 /**
  * Login: allowlisted email -> code by email -> code by ntfy -> session.
  *
+ * PUSH CODE (config.pushCode, handler.js) is not a stage: the email-stage code
+ * is also pushed to an admin's ntfyTopic. startLogin's `deliver` carries the
+ * topic; nothing here changes.
+ *
  *   startLogin       an email was typed in. ALWAYS makes a challenge; only an
  *                    allowlisted address, under its rate limit, gets a code.
  *   resendNtfyCode   a new phone code for a challenge at the ntfy stage.
@@ -231,7 +235,9 @@ export async function startLogin({ db, users, email, now = nowS() }) {
   let deliver = null;
   if (users.has(email) && inWindow && inDay) {
     hash = codeHashed;
-    deliver = { email, code };
+    // ntfyTopic: where config.pushCode sends the SAME code too (handler.js). Only
+    // an admin entry can carry one; a member's is always null (parseUsers).
+    deliver = { email, code, ntfyTopic: users.get(email).ntfyTopic ?? null };
   }
   await db.prepare(
     "INSERT INTO challenges (id, email, stage, code_hash, attempts, created_at, expires_at) VALUES (?, ?, 'email', ?, 0, ?, ?)",

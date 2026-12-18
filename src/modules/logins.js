@@ -29,6 +29,8 @@ export const STEPS = {
   "code-requested": "📨 code requested",
   "code-emailed": "✉️ code emailed",
   "code-not-sent": "‼️ code email not sent",
+  "code-pushed": "📲 code pushed (ntfy)",
+  "code-not-pushed": "‼️ code push not sent",
   "wrong-code": "❌ wrong code",
   "refused": "⛔ refused",
   "expired": "⌛ expired or used up",
